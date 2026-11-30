@@ -442,6 +442,7 @@ function AdminLoginModal({ onLogin, onClose }) {
 const DEFAULT_DOC_LINKS = {
   entry_form: "https://drive.google.com/file/d/1LkvOidZ4mDTXZyYBiHepVfm7L32hqVvP/view?usp=drive_link",
   waiver: "https://drive.google.com/file/d/18bsXleKQziggnxu5ztoQt3mjt_SNjm3N/view?usp=sharing",
+  waiver_contact: "https://drive.google.com/file/d/1Y7piP4BrCkVthSeBnox8JWbhBf7nb7_Q/view?usp=drive_link",
   important_pdf: "https://drive.google.com/file/d/1giuEY0dfbTQlh01BfjAkb7LWGs9faGJW/preview",
   rugby_tag_guide: "https://drive.google.com/file/d/1oQ54S4QO379jfWUn325ueq0bckuVJCQc/view?usp=drivesdk",
   // ラグビー初心者向けガイド：Google Drive上のファイル。管理者が「リンク編集」から差し替え可能。
@@ -545,7 +546,7 @@ function EntryFormsPage({ onClose, isAdmin }) {
 
   useEffect(() => {
     const fetchLinks = async () => {
-      const { data } = await supabase.from("doc_links").select("*").in("key", ["entry_form", "waiver"]);
+      const { data } = await supabase.from("doc_links").select("*").in("key", ["entry_form", "waiver", "waiver_contact"]);
       if (data && data.length > 0) {
         const merged = { ...DEFAULT_DOC_LINKS };
         data.forEach((d) => { merged[d.key] = d.url; });
@@ -637,12 +638,38 @@ function EntryFormsPage({ onClose, isAdmin }) {
         </a>
       </div>
 
+      {/* コンタクトラグビー用 参加同意書 */}
+      <div style={{ ...S.card, marginTop: 12 }}>
+        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10, marginBottom: 10 }}>
+          <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+            <span style={{ fontSize: 24 }}>📄</span>
+            <div>
+              <div style={{ fontSize: 15, fontWeight: 900, color: C.text }}>コンタクトラグビー用 参加同意書（WAIVER）</div>
+              <div style={{ ...S.badge(C.jr), fontSize: 11 }}>Jr のみ</div>
+            </div>
+          </div>
+          {isAdmin && (
+            <button onClick={() => startEdit("waiver_contact")}
+              style={{ padding: "4px 10px", borderRadius: 8, border: `1px solid ${C.border}`, background: C.bg, color: C.text, fontSize: 11, cursor: "pointer", fontWeight: 700, flexShrink: 0 }}>リンク編集</button>
+          )}
+        </div>
+        <div style={{ fontSize: 13, color: C.textMuted, lineHeight: 1.7, marginBottom: 12 }}>
+          Jrメンバーがコンタクトラグビー（タックルなど接触を伴うプレー）に参加する場合に必要な同意書です。保護者が記入・署名してください。
+        </div>
+        <a href={links.waiver_contact} target="_blank" rel="noopener noreferrer" style={{ textDecoration: "none" }}>
+          <div style={{ display: "flex", alignItems: "center", justifyContent: "center", gap: 8, padding: "12px", background: C.jr, borderRadius: 10, cursor: "pointer" }}>
+            <span style={{ fontSize: 16 }}>📥</span>
+            <span style={{ color: "#fff", fontWeight: 800, fontSize: 14 }}>ダウンロード（Google Drive）</span>
+          </div>
+        </a>
+      </div>
+
       {/* リンク編集モーダル（管理者のみ） */}
       {editingKey && (
         <div style={{ position: "fixed", inset: 0, background: "rgba(0,0,0,0.6)", zIndex: 200, display: "flex", alignItems: "center", justifyContent: "center", padding: 24 }}>
           <div style={{ background: C.card, borderRadius: 20, padding: 28, width: "100%", maxWidth: 400 }}>
             <h3 style={{ margin: "0 0 16px", fontSize: 16, fontWeight: 900, color: C.text }}>
-              📝 {editingKey === "entry_form" ? "入部届兼誓約書" : "参加同意書（WAIVER）"}のリンクを編集
+              📝 {editingKey === "entry_form" ? "入部届兼誓約書" : editingKey === "waiver_contact" ? "コンタクトラグビー用 参加同意書（WAIVER）" : "参加同意書（WAIVER）"}のリンクを編集
             </h3>
             <label style={{ fontSize: 12, fontWeight: 700, color: C.textMuted, display: "block", marginBottom: 4 }}>Google Drive URL</label>
             <input style={S.input} placeholder="https://drive.google.com/..." value={editUrl} onChange={(e) => setEditUrl(e.target.value)} />
