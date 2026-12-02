@@ -1234,6 +1234,7 @@ const STORE_ORDER_EMAIL = "manilahapons10@gmail.com";
 function StorePage({ onClose, isAdmin }) {
   const [stock, setStock] = useState(() => Object.fromEntries(STORE_VARIANTS.map((v) => [v.key, v.stock])));
   const [sel, setSel] = useState({}); // 商品ごとに選択中のサイズ
+  const [sizeWarn, setSizeWarn] = useState({}); // サイズ未選択でカートに入れようとした商品
   const [cart, setCart] = useState({}); // { variantKey: qty }
   const [showOrder, setShowOrder] = useState(false);
   const [done, setDone] = useState(null); // 送信完了した注文
@@ -1260,10 +1261,11 @@ function StorePage({ onClose, isAdmin }) {
 
   const variantOf = (key) => STORE_VARIANTS.find((v) => v.key === key);
   const totalStock = (p) => p.variants.reduce((s, v) => s + (stock[v.key] || 0), 0);
+  // サイズのある商品は、利用者が選ぶまで未選択（null）。サイズが1種類だけの商品は自動で決まる。
   const selectedKey = (p) => {
+    if (p.variants.length === 1) return p.variants[0].key;
     const k = sel[p.id];
-    if (k && p.variants.some((v) => v.key === k)) return k;
-    return (p.variants.find((v) => (stock[v.key] || 0) > 0) || p.variants[0]).key;
+    return k && p.variants.some((v) => v.key === k) ? k : null;
   };
   // 在庫のある商品を先に、売り切れは最後に並べる
   const items = [...STORE_ITEMS].sort((a, b) => (totalStock(b) > 0) - (totalStock(a) > 0));
@@ -1372,9 +1374,11 @@ function StorePage({ onClose, isAdmin }) {
       <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
         {items.map((p) => {
           const k = selectedKey(p);
-          const left = stock[k] || 0;
+          const needSize = k === null;
+          const left = needSize ? 0 : stock[k] || 0;
           const soldOutAll = totalStock(p) === 0;
-          const inCart = cart[k] || 0;
+          const inCart = needSize ? 0 : cart[k] || 0;
+          const btnDisabled = soldOutAll || (!needSize && (left === 0 || inCart >= left));
           return (
             <div key={p.id} style={{ ...S.card, padding: 0, marginBottom: 0, overflow: "hidden", display: "flex", flexDirection: "column", opacity: soldOutAll ? 0.75 : 1 }}>
               <div style={{ position: "relative", aspectRatio: "1 / 1", background: "#fff", borderBottom: `1px solid ${C.border}`, display: "flex", alignItems: "center", justifyContent: "center" }}>
@@ -1394,18 +1398,22 @@ function StorePage({ onClose, isAdmin }) {
                     {p.variants.map((v) => {
                       const on = v.key === k; const out = (stock[v.key] || 0) === 0;
                       return (
-                        <button key={v.key} disabled={out} onClick={() => setSel({ ...sel, [p.id]: v.key })}
+                        <button key={v.key} disabled={out} onClick={() => { setSel({ ...sel, [p.id]: v.key }); setSizeWarn({ ...sizeWarn, [p.id]: false }); }}
                           style={{ padding: "4px 10px", borderRadius: 16, border: `1.5px solid ${on ? C.primary : C.border}`, background: on ? C.primary : C.card, color: on ? "#fff" : out ? "#C9B5B5" : C.text, fontSize: 12, fontWeight: 800, cursor: out ? "not-allowed" : "pointer", textDecoration: out ? "line-through" : "none", fontFamily: "inherit" }}>{v.label}</button>
                       );
                     })}
                   </div>
                 )}
-                <div style={{ fontSize: 11, fontWeight: 700, color: left === 0 ? C.textMuted : left <= 10 ? "#B26A00" : C.success }}>
-                  {left === 0 ? "売り切れ" : left <= 10 ? `残り ${left} 点` : "在庫あり"}
-                </div>
-                <button disabled={left === 0 || inCart >= left} onClick={() => changeQty(k, 1)}
-                  style={{ ...S.btn(left === 0 || inCart >= left ? "ghost" : "primary", "sm"), marginTop: "auto", width: "100%", padding: "8px 0", opacity: left === 0 || inCart >= left ? 0.45 : 1, cursor: left === 0 || inCart >= left ? "not-allowed" : "pointer" }}>
-                  {left === 0 ? "売り切れ" : inCart > 0 ? `カートに追加（${inCart}）` : "カートに入れる"}
+                {needSize && sizeWarn[p.id] && !soldOutAll ? (
+                  <div style={{ fontSize: 12, fontWeight: 800, color: C.danger }}>⚠ サイズを選択してください</div>
+                ) : (
+                  <div style={{ fontSize: 11, fontWeight: 700, color: soldOutAll ? C.textMuted : needSize ? C.textMuted : left === 0 ? C.textMuted : left <= 10 ? "#B26A00" : C.success }}>
+                    {soldOutAll ? "売り切れ" : needSize ? "サイズを選んでください" : left === 0 ? "売り切れ" : left <= 10 ? `残り ${left} 点` : "在庫あり"}
+                  </div>
+                )}
+                <button disabled={btnDisabled} onClick={() => { if (needSize) setSizeWarn({ ...sizeWarn, [p.id]: true }); else changeQty(k, 1); }}
+                  style={{ ...S.btn(btnDisabled ? "ghost" : "primary", "sm"), marginTop: "auto", width: "100%", padding: "8px 0", opacity: btnDisabled ? 0.45 : 1, cursor: btnDisabled ? "not-allowed" : "pointer" }}>
+                  {soldOutAll || (!needSize && left === 0) ? "売り切れ" : inCart > 0 ? `カートに追加（${inCart}）` : "カートに入れる"}
                 </button>
               </div>
             </div>
