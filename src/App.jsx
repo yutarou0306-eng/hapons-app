@@ -1206,6 +1206,349 @@ function ResultsPage({ onClose, isAdmin }) {
   );
 }
 
+// ── Haponsオンラインストア ──
+// 商品の種類・価格・画像はここで定義。在庫数は Supabase の store_stock で管理（管理者が画面から編集）。
+// 注文は store_orders に保存され、管理者がこのページの下部で確認できる。
+const STORE_ITEMS = [
+  { id: "towel", name: "タオル", spec: "50cm × 100cm", price: 300, img: "/store/towel.webp", fit: "contain",
+    variants: [{ key: "towel", label: "", stock: 0 }] },
+  { id: "sticker", name: "ステッカー", spec: "6cm × 4.3cm・1枚ずつカット", price: 50, img: "/store/logo.webp",
+    variants: [{ key: "sticker", label: "", stock: 46 }] },
+  { id: "key_ball", name: "アクリルキーホルダー", spec: "ラグビーボール柄・約5cm × 5cm", price: 50, img: "/store/ball.webp",
+    variants: [{ key: "key_ball", label: "", stock: 20 }] },
+  { id: "key_uniform", name: "アクリルキーホルダー", spec: "ユニフォーム柄・約5cm × 5cm", price: 50, img: "/store/jersey.webp",
+    variants: [{ key: "key_uniform", label: "", stock: 19 }] },
+  { id: "bucket", name: "バケットハット", spec: "20th Anniversary", price: 850, img: "/store/bucket.webp",
+    variants: [{ key: "bucket_kids", label: "Kids", stock: 15 }, { key: "bucket_l", label: "L", stock: 18 }] },
+  { id: "cap", name: "メッシュキャップ", spec: "20th Anniversary", price: 850, img: "/store/cap.webp",
+    variants: [{ key: "cap_kids", label: "Kids", stock: 18 }, { key: "cap_m", label: "M", stock: 10 }, { key: "cap_l", label: "L", stock: 9 }] },
+];
+const STORE_VARIANTS = STORE_ITEMS.flatMap((p) => p.variants.map((v) => ({ ...v, product: p })));
+const peso = (n) => `P${Number(n).toLocaleString()}`;
+// ホームの「ストア」ボタンを全員に表示するか。false の間は管理者にだけ表示される（動作確認用）。
+// 公開する準備ができたら true に変更する。
+const SHOW_STORE_BUTTON = false;
+// 注文があったときに明細を送るメールアドレス（FormSubmit.co 経由・初回のみ承認が必要）
+const STORE_ORDER_EMAIL = "manilahapons10@gmail.com";
+
+function StorePage({ onClose, isAdmin }) {
+  const [stock, setStock] = useState(() => Object.fromEntries(STORE_VARIANTS.map((v) => [v.key, v.stock])));
+  const [sel, setSel] = useState({}); // 商品ごとに選択中のサイズ
+  const [cart, setCart] = useState({}); // { variantKey: qty }
+  const [showOrder, setShowOrder] = useState(false);
+  const [done, setDone] = useState(null); // 送信完了した注文
+  const [customer, setCustomer] = useState("");
+  const [note, setNote] = useState("");
+  const [sending, setSending] = useState(false);
+  const [editMode, setEditMode] = useState(false);
+  const [editStock, setEditStock] = useState({});
+  const [orders, setOrders] = useState([]);
+  const [showDelivered, setShowDelivered] = useState(false);
+
+  const loadStock = async () => {
+    const { data } = await supabase.from("store_stock").select("*");
+    if (data && data.length > 0) {
+      setStock((prev) => { const next = { ...prev }; data.forEach((r) => { next[r.item_key] = r.stock; }); return next; });
+    }
+  };
+  const loadOrders = async () => {
+    const { data } = await supabase.from("store_orders").select("*").order("created_at", { ascending: false });
+    if (data) setOrders(data);
+  };
+  useEffect(() => { loadStock(); }, []);
+  useEffect(() => { if (isAdmin) loadOrders(); }, [isAdmin]);
+
+  const variantOf = (key) => STORE_VARIANTS.find((v) => v.key === key);
+  const totalStock = (p) => p.variants.reduce((s, v) => s + (stock[v.key] || 0), 0);
+  const selectedKey = (p) => {
+    const k = sel[p.id];
+    if (k && p.variants.some((v) => v.key === k)) return k;
+    return (p.variants.find((v) => (stock[v.key] || 0) > 0) || p.variants[0]).key;
+  };
+  // 在庫のある商品を先に、売り切れは最後に並べる
+  const items = [...STORE_ITEMS].sort((a, b) => (totalStock(b) > 0) - (totalStock(a) > 0));
+
+  const cartLines = Object.entries(cart).filter(([, q]) => q > 0).map(([key, qty]) => ({ key, qty, v: variantOf(key) }));
+  const cartCount = cartLines.reduce((s, l) => s + l.qty, 0);
+  const cartTotal = cartLines.reduce((s, l) => s + l.qty * l.v.product.price, 0);
+  const lineName = (v) => v.product.name + (v.product.id.startsWith("key_") ? `（${v.product.spec.split("・")[0].replace("柄", "")}）` : "") + (v.label ? ` ${v.label}` : "");
+
+  const changeQty = (key, delta) => {
+    setCart((c) => {
+      const next = Math.max(0, Math.min(stock[key] || 0, (c[key] || 0) + delta));
+      const n = { ...c }; if (next === 0) delete n[key]; else n[key] = next; return n;
+    });
+  };
+
+  const submitOrder = async () => {
+    if (!customer.trim()) { alert("お名前を入力してください"); return; }
+    if (cartLines.length === 0) return;
+    setSending(true);
+    const items = cartLines.map((l) => ({ key: l.key, name: lineName(l.v), qty: l.qty, price: l.v.product.price }));
+    const { error } = await supabase.from("store_orders").insert([{ customer: customer.trim(), note: note.trim(), items, total: cartTotal, delivered: false }]);
+    if (error) { alert("注文の送信に失敗しました：" + error.message); setSending(false); return; }
+    // 最新の在庫を読み直して、注文数ぶん減らす
+    const { data: latest } = await supabase.from("store_stock").select("*");
+    const cur = { ...stock }; (latest || []).forEach((r) => { cur[r.item_key] = r.stock; });
+    const rows = cartLines.map((l) => ({ item_key: l.key, stock: Math.max(0, (cur[l.key] ?? 0) - l.qty) }));
+    await supabase.from("store_stock").upsert(rows);
+    setStock((prev) => { const n = { ...prev }; rows.forEach((r) => { n[r.item_key] = r.stock; }); return n; });
+    // 注文明細をメールで送る（失敗しても注文自体は完了。管理画面で必ず確認できる）
+    try {
+      const lines = items.map((it) => `・${it.name} × ${it.qty}　${peso(it.price * it.qty)}`).join("\n");
+      await fetch(`https://formsubmit.co/ajax/${STORE_ORDER_EMAIL}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Accept: "application/json" },
+        body: JSON.stringify({
+          _subject: `【Haponsストア】注文：${customer.trim()} さん ${peso(cartTotal)}`,
+          _captcha: "false",
+          _template: "table",
+          注文者: customer.trim(),
+          注文内容: lines,
+          合計金額: peso(cartTotal),
+          備考: note.trim() || "（なし）",
+          注文日時: new Date().toLocaleString("ja-JP"),
+        }),
+      });
+    } catch (e) { /* メール送信に失敗しても何もしない */ }
+    setDone({ customer: customer.trim(), items, total: cartTotal });
+    setCart({}); setCustomer(""); setNote(""); setSending(false);
+  };
+
+  const startEditStock = () => { setEditStock({ ...stock }); setEditMode(true); };
+  const saveStock = async () => {
+    const rows = STORE_VARIANTS.map((v) => ({ item_key: v.key, stock: Math.max(0, parseInt(editStock[v.key], 10) || 0) }));
+    const { error } = await supabase.from("store_stock").upsert(rows);
+    if (error) { alert("保存に失敗しました：" + error.message); return; }
+    setStock(Object.fromEntries(rows.map((r) => [r.item_key, r.stock])));
+    setEditMode(false);
+  };
+  const setDelivered = async (id, delivered) => {
+    const patch = { delivered, delivered_at: delivered ? new Date().toISOString() : null };
+    const { error } = await supabase.from("store_orders").update(patch).eq("id", id);
+    if (error) { alert("更新に失敗しました：" + error.message); return; }
+    setOrders(orders.map((o) => (o.id === id ? { ...o, ...patch } : o)));
+  };
+  const deleteOrder = async (id) => {
+    if (!window.confirm("この注文を削除しますか？（在庫は自動では戻りません）")) return;
+    await supabase.from("store_orders").delete().eq("id", id);
+    setOrders(orders.filter((o) => o.id !== id));
+  };
+
+  const closeOrder = () => { setShowOrder(false); setDone(null); };
+
+  return (
+    <DocViewer title="Haponsオンラインストア" onClose={onClose}>
+      {/* ヒーロー */}
+      <div style={{ background: `linear-gradient(135deg, ${C.primaryDark} 0%, ${C.primary} 70%, #E0A800 130%)`, borderRadius: 18, padding: "18px 16px", display: "flex", alignItems: "center", gap: 14, marginBottom: 14, boxShadow: "0 4px 14px rgba(155,0,0,0.25)" }}>
+        <div style={{ flex: 1, color: "#fff", minWidth: 0 }}>
+          <div style={{ fontSize: 11, fontWeight: 800, letterSpacing: 1.5, color: C.accent }}>MANILA HAPONS</div>
+          <div style={{ fontSize: 20, fontWeight: 900, lineHeight: 1.25, margin: "2px 0 6px" }}>Online Store</div>
+          <div style={{ fontSize: 12, opacity: 0.9, lineHeight: 1.6 }}>20周年記念グッズ<br />価格はすべてペソ（P）です</div>
+        </div>
+        <div style={{ width: 92, height: 92, borderRadius: "50%", background: "#fff", display: "flex", alignItems: "center", justifyContent: "center", flexShrink: 0, overflow: "hidden", boxShadow: "0 2px 10px rgba(0,0,0,0.25)" }}>
+          <img src="/store/ball.webp" alt="Manila Hapons 20th Anniversary" style={{ width: 80, height: 80, objectFit: "contain" }} />
+        </div>
+      </div>
+
+      {/* 商品一覧 */}
+      <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
+        {items.map((p) => {
+          const k = selectedKey(p);
+          const left = stock[k] || 0;
+          const soldOutAll = totalStock(p) === 0;
+          const inCart = cart[k] || 0;
+          return (
+            <div key={p.id} style={{ ...S.card, padding: 0, marginBottom: 0, overflow: "hidden", display: "flex", flexDirection: "column", opacity: soldOutAll ? 0.75 : 1 }}>
+              <div style={{ position: "relative", aspectRatio: "1 / 1", background: "#fff", borderBottom: `1px solid ${C.border}`, display: "flex", alignItems: "center", justifyContent: "center" }}>
+                <img src={p.img} alt={p.name} loading="lazy" style={{ width: "100%", height: "100%", objectFit: p.fit || "contain", display: "block", padding: p.fit === "contain" ? 0 : 6, boxSizing: "border-box" }} />
+                {soldOutAll && (
+                  <div style={{ position: "absolute", inset: 0, background: "rgba(255,255,255,0.7)", display: "flex", alignItems: "center", justifyContent: "center" }}>
+                    <span style={{ background: C.textMuted, color: "#fff", fontWeight: 900, fontSize: 12, letterSpacing: 1, padding: "5px 12px", borderRadius: 6, transform: "rotate(-8deg)" }}>SOLD OUT</span>
+                  </div>
+                )}
+              </div>
+              <div style={{ padding: "10px 10px 12px", display: "flex", flexDirection: "column", gap: 6, flex: 1 }}>
+                <div style={{ fontSize: 13, fontWeight: 900, color: C.text, lineHeight: 1.35 }}>{p.name}</div>
+                <div style={{ fontSize: 11, color: C.textMuted, lineHeight: 1.45, minHeight: 32 }}>{p.spec}</div>
+                <div style={{ fontSize: 17, fontWeight: 900, color: C.primary }}>{peso(p.price)}</div>
+                {p.variants.length > 1 && (
+                  <div style={{ display: "flex", gap: 5, flexWrap: "wrap" }}>
+                    {p.variants.map((v) => {
+                      const on = v.key === k; const out = (stock[v.key] || 0) === 0;
+                      return (
+                        <button key={v.key} disabled={out} onClick={() => setSel({ ...sel, [p.id]: v.key })}
+                          style={{ padding: "4px 10px", borderRadius: 16, border: `1.5px solid ${on ? C.primary : C.border}`, background: on ? C.primary : C.card, color: on ? "#fff" : out ? "#C9B5B5" : C.text, fontSize: 12, fontWeight: 800, cursor: out ? "not-allowed" : "pointer", textDecoration: out ? "line-through" : "none", fontFamily: "inherit" }}>{v.label}</button>
+                      );
+                    })}
+                  </div>
+                )}
+                <div style={{ fontSize: 11, fontWeight: 700, color: left === 0 ? C.textMuted : left <= 10 ? "#B26A00" : C.success }}>
+                  {left === 0 ? "売り切れ" : left <= 10 ? `残り ${left} 点` : "在庫あり"}
+                </div>
+                <button disabled={left === 0 || inCart >= left} onClick={() => changeQty(k, 1)}
+                  style={{ ...S.btn(left === 0 || inCart >= left ? "ghost" : "primary", "sm"), marginTop: "auto", width: "100%", padding: "8px 0", opacity: left === 0 || inCart >= left ? 0.45 : 1, cursor: left === 0 || inCart >= left ? "not-allowed" : "pointer" }}>
+                  {left === 0 ? "売り切れ" : inCart > 0 ? `カートに追加（${inCart}）` : "カートに入れる"}
+                </button>
+              </div>
+            </div>
+          );
+        })}
+      </div>
+
+      {/* 管理者メニュー */}
+      {isAdmin && (() => {
+        const pending = orders.filter((o) => !o.delivered);
+        const delivered = orders.filter((o) => o.delivered);
+        const orderCard = (o) => (
+          <div key={o.id} style={{ border: `1.5px solid ${o.delivered ? C.border : C.accent}`, borderRadius: 12, padding: "10px 12px", marginBottom: 8, background: o.delivered ? C.bg : "#FFFBEA" }}>
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
+              <div style={{ display: "flex", alignItems: "center", gap: 8, minWidth: 0 }}>
+                <span style={{ ...S.badge(o.delivered ? C.success : "#B26A00"), flexShrink: 0 }}>{o.delivered ? "引渡し済" : "未引渡"}</span>
+                <span style={{ fontSize: 15, fontWeight: 900, color: C.text, overflowWrap: "anywhere" }}>{o.customer}</span>
+              </div>
+              <div style={{ fontSize: 11, color: C.textMuted, flexShrink: 0 }}>{o.created_at ? new Date(o.created_at).toLocaleString("ja-JP", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" }) : ""}</div>
+            </div>
+            <div style={{ marginTop: 6 }}>
+              {(o.items || []).map((it, i) => (
+                <div key={i} style={{ display: "flex", justifyContent: "space-between", gap: 8, fontSize: 13, color: C.text, marginTop: 2 }}>
+                  <span>{it.name} × {it.qty}</span><span style={{ color: C.textMuted }}>{peso(it.price * it.qty)}</span>
+                </div>
+              ))}
+            </div>
+            {o.note && <div style={{ fontSize: 12, color: C.textMuted, marginTop: 6, overflowWrap: "anywhere" }}>📝 {o.note}</div>}
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginTop: 8, paddingTop: 8, borderTop: `1px dashed ${C.border}` }}>
+              <div style={{ fontSize: 15, fontWeight: 900, color: C.primary }}>合計 {peso(o.total)}</div>
+              <div style={{ display: "flex", gap: 6 }}>
+                {o.delivered ? (
+                  <button onClick={() => setDelivered(o.id, false)} style={{ padding: "6px 10px", borderRadius: 8, border: `1px solid ${C.border}`, background: C.card, color: C.textMuted, fontSize: 11, cursor: "pointer", fontFamily: "inherit" }}>取り消し</button>
+                ) : (
+                  <button onClick={() => setDelivered(o.id, true)} style={{ ...S.btn("primary", "sm"), padding: "7px 14px" }}>✓ 引き渡す</button>
+                )}
+                <button onClick={() => deleteOrder(o.id)} style={{ padding: "6px 10px", borderRadius: 8, border: "none", background: C.border, color: C.textMuted, fontSize: 11, cursor: "pointer", fontFamily: "inherit" }}>削除</button>
+              </div>
+            </div>
+            {o.delivered && o.delivered_at && <div style={{ fontSize: 11, color: C.textMuted, marginTop: 4 }}>引渡し日：{new Date(o.delivered_at).toLocaleDateString("ja-JP", { month: "numeric", day: "numeric" })}</div>}
+          </div>
+        );
+        return (
+          <div style={{ ...S.card, marginTop: 18, borderLeft: `4px solid ${C.accent}` }}>
+            <div style={{ fontSize: 14, fontWeight: 900, color: C.text, marginBottom: 12 }}>⚙ 管理者メニュー</div>
+
+            {/* 在庫一覧 */}
+            <div style={{ fontSize: 13, fontWeight: 800, color: C.text, marginBottom: 6 }}>📦 在庫一覧</div>
+            {!editMode ? (
+              <div>
+                <div style={{ border: `1px solid ${C.border}`, borderRadius: 10, overflow: "hidden", marginBottom: 8 }}>
+                  {STORE_VARIANTS.map((v, i) => {
+                    const n = stock[v.key] || 0;
+                    return (
+                      <div key={v.key} style={{ display: "flex", alignItems: "center", justifyContent: "space-between", padding: "7px 12px", background: i % 2 ? C.bg : C.card, fontSize: 13 }}>
+                        <span style={{ color: C.text }}>{lineName(v)}</span>
+                        <span style={{ fontWeight: 900, color: n === 0 ? C.danger : n <= 5 ? "#B26A00" : C.text }}>{n === 0 ? "0（売り切れ）" : n}</span>
+                      </div>
+                    );
+                  })}
+                </div>
+                <button style={{ ...S.btn("accent", "sm"), width: "100%" }} onClick={startEditStock}>在庫数を編集する</button>
+              </div>
+            ) : (
+              <div>
+                {STORE_VARIANTS.map((v) => (
+                  <div key={v.key} style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 6 }}>
+                    <div style={{ flex: 1, fontSize: 13, color: C.text }}>{lineName(v)}</div>
+                    <input type="number" inputMode="numeric" min="0" value={editStock[v.key] ?? 0} onChange={(e) => setEditStock({ ...editStock, [v.key]: e.target.value })}
+                      style={{ ...S.input, width: 80, marginBottom: 0, textAlign: "center", padding: "6px 8px" }} />
+                  </div>
+                ))}
+                <div style={{ display: "flex", gap: 8, marginTop: 10 }}>
+                  <button style={{ ...S.btn("ghost"), flex: 1 }} onClick={() => setEditMode(false)}>キャンセル</button>
+                  <button style={{ ...S.btn("primary"), flex: 2 }} onClick={saveStock}>在庫を保存</button>
+                </div>
+              </div>
+            )}
+
+            {/* 注文一覧 */}
+            <div style={{ fontSize: 13, fontWeight: 800, color: C.text, margin: "18px 0 8px" }}>📋 注文一覧　<span style={{ color: pending.length > 0 ? "#B26A00" : C.textMuted }}>未引渡 {pending.length}件</span></div>
+            {pending.length === 0 && <div style={{ fontSize: 12, color: C.textMuted, marginBottom: 8 }}>未引渡の注文はありません</div>}
+            {pending.map(orderCard)}
+            {delivered.length > 0 && (
+              <div>
+                <button onClick={() => setShowDelivered(!showDelivered)} style={{ width: "100%", padding: "8px", borderRadius: 8, border: `1px solid ${C.border}`, background: C.card, color: C.textMuted, fontSize: 12, fontWeight: 700, cursor: "pointer", fontFamily: "inherit", marginBottom: 8 }}>
+                  {showDelivered ? "▲ 引渡し済を隠す" : `▼ 引渡し済を表示（${delivered.length}件）`}
+                </button>
+                {showDelivered && delivered.map(orderCard)}
+              </div>
+            )}
+          </div>
+        );
+      })()}
+
+      {/* カートバー */}
+      {cartCount > 0 && !showOrder && (
+        <div style={{ position: "sticky", bottom: 12, marginTop: 16 }}>
+          <button onClick={() => setShowOrder(true)}
+            style={{ width: "100%", display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10, background: C.primary, color: "#fff", border: "none", borderRadius: 14, padding: "14px 18px", boxShadow: "0 6px 18px rgba(155,0,0,0.35)", cursor: "pointer", fontFamily: "inherit" }}>
+            <span style={{ fontSize: 14, fontWeight: 800 }}>🛒 カート（{cartCount}点）</span>
+            <span style={{ fontSize: 15, fontWeight: 900 }}>{peso(cartTotal)}　注文へ ›</span>
+          </button>
+        </div>
+      )}
+
+      {/* 注文シート */}
+      {(showOrder || done) && (
+        <div style={{ position: "fixed", inset: 0, background: "rgba(0,0,0,0.6)", zIndex: 300, display: "flex", alignItems: "flex-end", justifyContent: "center" }}>
+          <div style={{ background: C.card, borderRadius: "20px 20px 0 0", padding: 22, width: "100%", maxWidth: 480, maxHeight: "90vh", overflowY: "auto", boxSizing: "border-box" }}>
+            {done ? (
+              <div>
+                <div style={{ textAlign: "center", fontSize: 40 }}>🎉</div>
+                <h3 style={{ margin: "6px 0 4px", fontSize: 17, fontWeight: 900, color: C.text, textAlign: "center" }}>ご注文を送信しました</h3>
+                <div style={{ fontSize: 13, color: C.textMuted, textAlign: "center", lineHeight: 1.7, marginBottom: 12 }}>{done.customer} さん、ありがとうございます。<br />受け渡し方法などは幹事からご案内します。</div>
+                <div style={{ background: C.bg, border: `1px solid ${C.border}`, borderRadius: 12, padding: "10px 12px", marginBottom: 14 }}>
+                  {done.items.map((it, i) => (<div key={i} style={{ fontSize: 13, color: C.text, marginBottom: 2 }}>・{it.name} × {it.qty}</div>))}
+                  <div style={{ fontSize: 15, fontWeight: 900, color: C.primary, marginTop: 6 }}>合計 {peso(done.total)}</div>
+                </div>
+                <button style={{ ...S.btn("primary"), width: "100%" }} onClick={closeOrder}>閉じる</button>
+              </div>
+            ) : (
+              <div>
+                <h3 style={{ margin: "0 0 12px", fontSize: 16, fontWeight: 900, color: C.text }}>🛒 ご注文内容</h3>
+                {cartLines.map((l) => (
+                  <div key={l.key} style={{ display: "flex", alignItems: "center", gap: 10, padding: "8px 0", borderBottom: `1px solid ${C.border}` }}>
+                    <img src={l.v.product.img} alt="" style={{ width: 46, height: 46, objectFit: "contain", borderRadius: 8, border: `1px solid ${C.border}`, background: "#fff", flexShrink: 0 }} />
+                    <div style={{ flex: 1, minWidth: 0 }}>
+                      <div style={{ fontSize: 13, fontWeight: 800, color: C.text }}>{lineName(l.v)}</div>
+                      <div style={{ fontSize: 12, color: C.textMuted }}>{peso(l.v.product.price)} × {l.qty} = <strong style={{ color: C.primary }}>{peso(l.v.product.price * l.qty)}</strong></div>
+                    </div>
+                    <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                      <button onClick={() => changeQty(l.key, -1)} style={{ width: 28, height: 28, borderRadius: 14, border: `1.5px solid ${C.border}`, background: C.card, fontSize: 16, fontWeight: 900, cursor: "pointer", color: C.text }}>−</button>
+                      <span style={{ minWidth: 18, textAlign: "center", fontWeight: 900, fontSize: 14 }}>{l.qty}</span>
+                      <button onClick={() => changeQty(l.key, 1)} disabled={l.qty >= (stock[l.key] || 0)} style={{ width: 28, height: 28, borderRadius: 14, border: `1.5px solid ${C.border}`, background: C.card, fontSize: 16, fontWeight: 900, cursor: "pointer", color: C.text, opacity: l.qty >= (stock[l.key] || 0) ? 0.35 : 1 }}>＋</button>
+                    </div>
+                  </div>
+                ))}
+                {cartLines.length === 0 && <div style={{ padding: 16, textAlign: "center", color: C.textMuted, fontSize: 13 }}>カートは空です</div>}
+                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", margin: "12px 0 14px" }}>
+                  <span style={{ fontSize: 13, fontWeight: 800, color: C.text }}>合計</span>
+                  <span style={{ fontSize: 20, fontWeight: 900, color: C.primary }}>{peso(cartTotal)}</span>
+                </div>
+                <label style={{ fontSize: 12, fontWeight: 700, color: C.textMuted, display: "block", marginBottom: 4 }}>お名前（必須）</label>
+                <input style={S.input} value={customer} onChange={(e) => setCustomer(e.target.value)} placeholder="例：山田 太郎（お子さまの名前でも可）" />
+                <label style={{ fontSize: 12, fontWeight: 700, color: C.textMuted, display: "block", marginBottom: 4 }}>備考（任意）</label>
+                <textarea style={{ ...S.input, minHeight: 64, resize: "vertical" }} value={note} onChange={(e) => setNote(e.target.value)} placeholder="例：次の練習日に受け取り希望" />
+                <div style={{ display: "flex", gap: 8, marginTop: 6 }}>
+                  <button style={{ ...S.btn("ghost"), flex: 1 }} onClick={closeOrder}>戻る</button>
+                  <button style={{ ...S.btn("primary"), flex: 2 }} onClick={submitOrder} disabled={sending || cartLines.length === 0}>{sending ? "送信中..." : "注文を送信する"}</button>
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+    </DocViewer>
+  );
+}
+
 // ── DOCS TAB ──
 function DocsTab({ isAdmin, onOpenImportant, onOpenRules, onOpenRugbyRules, onOpenResults, onOpenEntryForms, onOpenMJSPass, onOpenClubSong, onOpenMinutes }) {
   return (
@@ -1255,9 +1598,14 @@ function DocsTab({ isAdmin, onOpenImportant, onOpenRules, onOpenRugbyRules, onOp
   );
 }
 
-function HomeTab({ announcements, loading, isAdmin, onOpenImportant, onOpenRules, onOpenEntryForms, onOpenMJSPass, onOpenClubSong, onOpenMinutes }) {
+function HomeTab({ announcements, loading, isAdmin, onOpenImportant, onOpenRules, onOpenEntryForms, onOpenMJSPass, onOpenClubSong, onOpenMinutes, onOpenStore }) {
   const latest = announcements.slice(0, 3);
   const today = new Date().toLocaleDateString("ja-JP", { year: "numeric", month: "long", day: "numeric", weekday: "long" });
+  const [pendingOrders, setPendingOrders] = useState(0); // 管理者用：未引渡のストア注文数
+  useEffect(() => {
+    if (!isAdmin) return;
+    supabase.from("store_orders").select("id", { count: "exact", head: true }).eq("delivered", false).then(({ count }) => setPendingOrders(count || 0));
+  }, [isAdmin]);
   const [photos, setPhotos] = useState([]);
   const [currentPhoto, setCurrentPhoto] = useState(null);
   const [showPhotoManager, setShowPhotoManager] = useState(false);
@@ -1353,11 +1701,23 @@ function HomeTab({ announcements, loading, isAdmin, onOpenImportant, onOpenRules
 
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 14 }}>
         <h2 style={{ ...S.sectionTitle, margin: 0 }}>最新のお知らせ</h2>
-        <button
-          onClick={() => { window.location.href = "https://www.youtube.com/@ManilaHapons"; }}
-          style={{ display: "flex", alignItems: "center", gap: 6, background: "#FF0000", border: "none", borderRadius: 20, padding: "7px 14px", color: "#fff", fontSize: 12, fontWeight: 800, cursor: "pointer" }}>
-          ▶ YouTube
-        </button>
+        <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+          {(SHOW_STORE_BUTTON || isAdmin) && (
+            <button
+              onClick={onOpenStore}
+              style={{ position: "relative", display: "flex", alignItems: "center", gap: 6, background: C.accent, border: "none", borderRadius: 20, padding: "7px 14px", color: C.primaryDark, fontSize: 12, fontWeight: 800, cursor: "pointer", boxShadow: "0 1px 4px rgba(155,0,0,0.2)" }}>
+              🛍 ストア{!SHOW_STORE_BUTTON && <span style={{ fontSize: 9, fontWeight: 700, opacity: 0.7 }}>（管理者のみ）</span>}
+              {isAdmin && pendingOrders > 0 && (
+                <span style={{ position: "absolute", top: -6, right: -6, minWidth: 18, height: 18, borderRadius: 9, background: C.primary, color: "#fff", fontSize: 11, fontWeight: 900, display: "flex", alignItems: "center", justifyContent: "center", padding: "0 4px", boxSizing: "border-box", border: "2px solid #fff" }}>{pendingOrders}</span>
+              )}
+            </button>
+          )}
+          <button
+            onClick={() => { window.location.href = "https://www.youtube.com/@ManilaHapons"; }}
+            style={{ display: "flex", alignItems: "center", gap: 6, background: "#FF0000", border: "none", borderRadius: 20, padding: "7px 14px", color: "#fff", fontSize: 12, fontWeight: 800, cursor: "pointer" }}>
+            ▶ YouTube
+          </button>
+        </div>
       </div>
       {loading && <Loading />}
       {!loading && latest.length === 0 && <div style={{ ...S.card, textAlign: "center", color: C.textMuted, fontSize: 13 }}>お知らせはありません</div>}
@@ -3644,6 +4004,7 @@ export default function HaponsApp() {
   const [showClubSong, setShowClubSong] = useState(false);
   const [showMinutes, setShowMinutes] = useState(false);
   const [showResults, setShowResults] = useState(false);
+  const [showStore, setShowStore] = useState(false);
   const [showTranslateGuide, setShowTranslateGuide] = useState(false);
   // タブ切替スワイプ：指の動きに追従して画面をドラッグし、離した時の移動量／勢いで
   // 次へ進むか・元に戻るかを決める（画面幅の0.25以上動かすか、素早く払えば切り替わる）
@@ -3834,6 +4195,7 @@ export default function HaponsApp() {
       if (showEntryForms) { setShowEntryForms(false); history.pushState(null, "", window.location.href); return; }
       if (showMJSPass) { setShowMJSPass(false); history.pushState(null, "", window.location.href); return; }
       if (showClubSong) { setShowClubSong(false); history.pushState(null, "", window.location.href); return; }
+      if (showStore) { setShowStore(false); history.pushState(null, "", window.location.href); return; }
       if (showResults) { setShowResults(false); history.pushState(null, "", window.location.href); return; }
       if (showMinutes) { setShowMinutes(false); history.pushState(null, "", window.location.href); return; }
       if (showAdminLogin) { setShowAdminLogin(false); history.pushState(null, "", window.location.href); return; }
@@ -3847,7 +4209,7 @@ export default function HaponsApp() {
     history.pushState(null, "", window.location.href);
     window.addEventListener("popstate", handlePopState);
     return () => window.removeEventListener("popstate", handlePopState);
-  }, [showImportant, showRules, showRugbyRules, showEntryForms, showMJSPass, showClubSong, showMinutes, showResults, showAdminLogin, tab]);
+  }, [showImportant, showRules, showRugbyRules, showEntryForms, showMJSPass, showClubSong, showMinutes, showResults, showStore, showAdminLogin, tab]);
 
   if (!role) return <LoginScreen onLogin={handleLogin} />;
   if (showImportant) return <ImportantPage onClose={() => setShowImportant(false)} isAdmin={isAdmin} />;
@@ -3856,6 +4218,7 @@ export default function HaponsApp() {
   if (showEntryForms) return <EntryFormsPage onClose={() => setShowEntryForms(false)} isAdmin={isAdmin} />;
   if (showMJSPass) return <MJSPassPage onClose={() => setShowMJSPass(false)} />;
   if (showClubSong) return <ClubSongPage onClose={() => setShowClubSong(false)} />;
+  if (showStore) return <StorePage onClose={() => setShowStore(false)} isAdmin={isAdmin} />;
   if (showResults) return <ResultsPage onClose={() => setShowResults(false)} isAdmin={isAdmin} />;
   if (showMinutes) return <MinutesPage onClose={() => setShowMinutes(false)} isAdmin={isAdmin} />;
 
@@ -3876,7 +4239,7 @@ export default function HaponsApp() {
   // 各タブのコンテンツ本体（ドラッグ中に隣の画面を覗かせるため、3枠ぶん同じ描画を使い回す）
   const renderTabContent = (id) => {
     switch (id) {
-      case "home": return <HomeTab announcements={announcements} loading={loadingAnnouncements} isAdmin={isAdmin} onOpenImportant={() => setShowImportant(true)} onOpenRules={() => setShowRules(true)} onOpenEntryForms={() => setShowEntryForms(true)} onOpenMJSPass={() => setShowMJSPass(true)} onOpenClubSong={() => setShowClubSong(true)} onOpenMinutes={() => setShowMinutes(true)} />;
+      case "home": return <HomeTab onOpenStore={() => setShowStore(true)} announcements={announcements} loading={loadingAnnouncements} isAdmin={isAdmin} onOpenImportant={() => setShowImportant(true)} onOpenRules={() => setShowRules(true)} onOpenEntryForms={() => setShowEntryForms(true)} onOpenMJSPass={() => setShowMJSPass(true)} onOpenClubSong={() => setShowClubSong(true)} onOpenMinutes={() => setShowMinutes(true)} />;
       case "members": return <MembersTab isAdmin={isAdmin} />;
       case "announcements": return <AnnouncementsTab isAdmin={isAdmin} announcements={announcements} setAnnouncements={setAnnouncements} loading={loadingAnnouncements} />;
       case "schedule": return <ScheduleTab isAdmin={isAdmin} myGroup={myGroup} />;
