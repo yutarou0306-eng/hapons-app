@@ -1329,10 +1329,27 @@ function StorePage({ onClose, isAdmin }) {
     if (error) { alert("更新に失敗しました：" + error.message); return; }
     setOrders(orders.map((o) => (o.id === id ? { ...o, ...patch } : o)));
   };
-  const deleteOrder = async (id) => {
-    if (!window.confirm("この注文を削除しますか？（在庫は自動では戻りません）")) return;
-    await supabase.from("store_orders").delete().eq("id", id);
-    setOrders(orders.filter((o) => o.id !== id));
+  // 注文の削除。未引渡の注文（＝キャンセル）なら、注文数ぶん在庫を戻す。
+  // 引渡し済みの注文は商品が渡っているので、記録を消すだけで在庫は戻さない。
+  const deleteOrder = async (o) => {
+    const restore = !o.delivered;
+    const msg = restore
+      ? `「${o.customer}」さんの注文をキャンセルして削除します。\n注文されていた数ぶん、在庫を元に戻します。よろしいですか？`
+      : `「${o.customer}」さんの引渡し済みの注文記録を削除します。\n（商品は渡し済みのため、在庫は変わりません）よろしいですか？`;
+    if (!window.confirm(msg)) return;
+    const { error } = await supabase.from("store_orders").delete().eq("id", o.id);
+    if (error) { alert("削除に失敗しました：" + error.message); return; }
+    if (restore) {
+      const { data: latest } = await supabase.from("store_stock").select("*");
+      const cur = { ...stock }; (latest || []).forEach((r) => { cur[r.item_key] = r.stock; });
+      const rows = (o.items || []).filter((it) => it.key).map((it) => ({ item_key: it.key, stock: (cur[it.key] ?? 0) + it.qty }));
+      if (rows.length > 0) {
+        const { error: e2 } = await supabase.from("store_stock").upsert(rows);
+        if (e2) alert("在庫を戻せませんでした。在庫数を手動で直してください：" + e2.message);
+        else setStock((prev) => { const n = { ...prev }; rows.forEach((r) => { n[r.item_key] = r.stock; }); return n; });
+      }
+    }
+    setOrders(orders.filter((x) => x.id !== o.id));
   };
 
   const closeOrder = () => { setShowOrder(false); setDone(null); };
@@ -1425,7 +1442,7 @@ function StorePage({ onClose, isAdmin }) {
                 ) : (
                   <button onClick={() => setDelivered(o.id, true)} style={{ ...S.btn("primary", "sm"), padding: "7px 14px" }}>✓ 引き渡す</button>
                 )}
-                <button onClick={() => deleteOrder(o.id)} style={{ padding: "6px 10px", borderRadius: 8, border: "none", background: C.border, color: C.textMuted, fontSize: 11, cursor: "pointer", fontFamily: "inherit" }}>削除</button>
+                <button onClick={() => deleteOrder(o)} style={{ padding: "6px 10px", borderRadius: 8, border: "none", background: C.border, color: C.textMuted, fontSize: 11, cursor: "pointer", fontFamily: "inherit" }}>削除</button>
               </div>
             </div>
             {o.delivered && o.delivered_at && <div style={{ fontSize: 11, color: C.textMuted, marginTop: 4 }}>引渡し日：{new Date(o.delivered_at).toLocaleDateString("ja-JP", { month: "numeric", day: "numeric" })}</div>}
